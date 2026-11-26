@@ -259,3 +259,9 @@ This readiness condition guarantees completion of the restore, **not** that
 `AGENT.md` exists in the bucket or the repository is at `/workspace`. The
 preload must validate the expected project instructions and working directory
 independently.
+
+### Live assistant responses
+
+Interactive terminals subscribe to the session-scoped live response endpoint when supported by the server. The prompt shows the latest eight lines (up to 4096 characters) of the in-progress response, updates on each contiguous delta, and preserves editable input. The existing durable response event replaces the preview and records the complete final answer, cost and tool/status messages through the normal log path. Reconnection requests a snapshot; missing or unsupported streaming does not prevent normal workflow execution. The project tool consumer and headless mode are unchanged. Set `AWFL_LIVE_RESPONSES=0` to disable the interactive preview. No transient text is persisted by the CLI.
+
+Run `python -m unittest discover -s tests -v` for regression coverage, including the HTTP and real POSIX PTY fixtures. Production live streaming still requires server enablement; see the server agent-response-streaming plan.

@@ -16,6 +16,7 @@ from awfl.events.workspace import resolve_project_id, get_or_create_workspace
 
 from .cursors import get_resume_event_id, update_cursor
 from .sse_parser import SSEParser
+from .live_responses import supervise_live_responses
 from .leader_lock import (
     get_consumer_id,
     acquire_lock,
@@ -84,12 +85,21 @@ async def _resolve_project_and_workspace(
     return project_id, ws_id
 
 
-async def consume_events_sse(stream_url=None, scope="session", *, workspace_ready=None):
+async def consume_events_sse(stream_url=None, scope="session", *, workspace_ready=None, live_state=None):
     """An intentional idle exit finishes a GKE Job successfully."""
     idle_state = {"fired": False}
+    live_scope = {"value": None}
+    live_task = None
+    if scope == "session" and live_state is not None:
+        def selected_scope():
+            value = live_scope["value"]
+            return value if value and value[1] == get_session() else None
+        live_task = asyncio.create_task(supervise_live_responses(live_state, selected_scope,
+            get_api_origin(), get_auth_headers), name="sse-live-responses")
     try:
         result = await _consume_events_sse_impl(
-            stream_url, scope, idle_state=idle_state, workspace_ready=workspace_ready)
+            stream_url, scope, idle_state=idle_state, workspace_ready=workspace_ready,
+            live_state=live_state if scope == "session" else None, live_scope=live_scope)
         return "idle-timeout" if idle_state["fired"] else result
     except asyncio.CancelledError:
         if not idle_state["fired"]:
@@ -104,12 +114,16 @@ async def consume_events_sse(stream_url=None, scope="session", *, workspace_read
                 except Exception:
                     pass
         return "idle-timeout"
+    finally:
+        if live_task:
+            live_task.cancel()
+            await asyncio.gather(live_task, return_exceptions=True)
 
 
 async def _consume_events_sse_impl(
     stream_url: Optional[str] = None,
     scope: str = "session",  # "session" | "project"
-    *, idle_state=None, workspace_ready=None,
+    *, idle_state=None, workspace_ready=None, live_state=None, live_scope=None,
 ):
     """Connect to the awfl-relay SSE stream (workspace-based) and forward events.
 
@@ -399,6 +413,11 @@ async def _consume_events_sse_impl(
                 backoff = min(backoff * 2, backoff_max)
                 continue
 
+            if live_state is not None and live_scope is not None and forced_session_id:
+                selected = (project_id, forced_session_id)
+                live_scope["value"] = selected
+                live_state.select(selected)
+
             # For project-wide scope, ensure only one live consumer per project using server lock
             if scope == "project":
                 project_id_for_lock = project_id
@@ -608,6 +627,8 @@ async def _consume_events_sse_impl(
                                         if scope == "project":
                                             active_events += 1
                                         try:
+                                            if live_state is not None and evt_type == "message" and get_session() == forced_session_id:
+                                                live_state.durable((project_id, forced_session_id), obj)
                                             await _forward_sse_event(obj, evt_type, scope=scope, mcp_handler=mcp_handler)
                                         finally:
                                             if scope == "project":

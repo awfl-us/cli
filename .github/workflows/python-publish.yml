@@ -34,6 +34,11 @@ jobs:
           sed -i.bak "s/^version = .*/version = \"$VERSION\"/" pyproject.toml
           cat pyproject.toml
 
+      - name: Verify CLI including terminal streaming
+        run: |
+          python -m pip install -e .
+          python -m unittest discover -s tests -v
+
       - name: Build release distributions
         run: |
           # NOTE: put your own distribution build steps here.

@@ -9,7 +9,8 @@ import shlex
 
 import awfl.utils as wf_utils
 from awfl.auth import ensure_active_account
-from awfl.response_handler import set_session, get_latest_status
+from awfl.response_handler import set_session, get_latest_status, get_session
+from awfl.consumer.live_responses import LiveResponses
 from awfl.utils import log_lines, log_unique, trigger_workflow
 from awfl.commands import handle_command
 from awfl.consumer import consume_events_sse
@@ -308,9 +309,13 @@ async def main():
     project_consumer = asyncio.create_task(
         consume_events_sse(scope="project", workspace_ready=workspace_ready), name="sse-project")
 
+    live_state = None if _is_headless() or os.getenv("AWFL_LIVE_RESPONSES") == "0" else LiveResponses()
+
     async def _run_session_after_restore():
         await workspace_ready.wait()
-        return await consume_events_sse(scope="session")
+        if live_state is None:
+            return await consume_events_sse(scope="session")
+        return await consume_events_sse(scope="session", live_state=live_state)
 
     session_consumer = asyncio.create_task(_run_session_after_restore(), name="sse-session")
     # Treat both consumers as fatal sources; project consumer will still classify skipped-lock/cancel as benign internally
@@ -364,6 +369,8 @@ async def main():
 
     # Interactive REPL path
     session = PromptSession()
+    if live_state is not None:
+        live_state.invalidate = session.app.invalidate
     # Kick off periodic UI refresh so rprompt reflects current status during idle
     refresh_task = asyncio.create_task(_refresh_prompt_task(session), name="refresh-rprompt")
 
@@ -383,8 +390,13 @@ async def main():
                 active_wf = get_active_workflow() or DEFAULT_WORKFLOW
                 prompt_wf = normalize_workflow(active_wf)
 
+                def prompt_message():
+                    if live_state is not None and live_state.scope and live_state.scope[1] == get_session():
+                        return live_state.prompt(live_state.scope, prompt_wf)
+                    return f"🧐 {prompt_wf} > "
+
                 prompt_task = asyncio.create_task(
-                    session.prompt_async(f"🧐 {prompt_wf} > ", rprompt=_rprompt),
+                    session.prompt_async(prompt_message, rprompt=_rprompt),
                     name="prompt"
                 )
 
