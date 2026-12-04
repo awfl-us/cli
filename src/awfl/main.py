@@ -151,7 +151,7 @@ def _is_long_running_startup(cmd: str) -> bool:
     return False
 
 
-def _attach_crash_on_consumer_exit(task: asyncio.Task, name: str, evt: asyncio.Event, *, fatal: bool):
+def _attach_crash_on_consumer_exit(task: asyncio.Task, name: str, evt: asyncio.Event, *, fatal: bool, cloud_headless: bool = False):
     def _cb(t: asyncio.Task):
         # Classify completion of a consumer task and decide whether the CLI should exit
         try:
@@ -186,6 +186,14 @@ def _attach_crash_on_consumer_exit(task: asyncio.Task, name: str, evt: asyncio.E
 
         # Deliberate GKE idle timeout exits the job cleanly.
         if name == "project" and status == "idle-timeout":
+            evt.set()
+            return
+
+        # A headless cloud pod exists solely to own the project stream. If it
+        # loses the acquisition race, there is no useful session-only mode;
+        # the project watchdog has already stopped and workspace_ready may
+        # never be set. Terminate instead of leaking a billable pod.
+        if name == "project" and cloud_headless and status in ("skipped-lock", "cancelled"):
             evt.set()
             return
 
@@ -319,7 +327,9 @@ async def main():
 
     session_consumer = asyncio.create_task(_run_session_after_restore(), name="sse-session")
     # Treat both consumers as fatal sources; project consumer will still classify skipped-lock/cancel as benign internally
-    _attach_crash_on_consumer_exit(project_consumer, "project", consumer_shutdown_evt, fatal=True)
+    cloud_headless = _is_headless() and os.getenv("AWFL_CONSUMER_TYPE") == "CLOUD"
+    _attach_crash_on_consumer_exit(project_consumer, "project", consumer_shutdown_evt,
+                                  fatal=True, cloud_headless=cloud_headless)
     _attach_crash_on_consumer_exit(session_consumer, "session", consumer_shutdown_evt, fatal=True)
 
     # If a long-running startup command was provided, execute it without hopping threads,
@@ -342,12 +352,13 @@ async def main():
         try:
             await consumer_shutdown_evt.wait()
             try:
-                idle_exit = (project_consumer.done() and not project_consumer.cancelled()
-                             and project_consumer.result() == "idle-timeout")
+                clean_project_exit = (project_consumer.done() and not project_consumer.cancelled()
+                                      and (project_consumer.result() == "idle-timeout"
+                                           or (cloud_headless and project_consumer.result() == "skipped-lock")))
             except Exception:
-                idle_exit = False
-            if idle_exit:
-                log_unique("🛑 Idle timeout reached; exiting GKE consumer normally.")
+                clean_project_exit = False
+            if clean_project_exit:
+                log_unique("🛑 Project consumer finished; exiting GKE consumer normally.")
                 return
             log_unique("❌ Event stream consumer stopped. Exiting CLI so your supervisor can restart it.")
             # Best-effort cancel the other consumer (if still running)
