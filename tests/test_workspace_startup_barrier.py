@@ -65,5 +65,31 @@ class WorkspaceStartupBarrierTests(unittest.IsolatedAsyncioTestCase):
         await self.bucket.close(final_sync=False)
 
 
+class CloudConsumerExitTests(unittest.IsolatedAsyncioTestCase):
+    async def check_exit(self, status, cloud_headless, expected):
+        from awfl.main import _attach_crash_on_consumer_exit
+        async def consumer():
+            return status
+        evt = asyncio.Event()
+        task = asyncio.create_task(consumer())
+        _attach_crash_on_consumer_exit(task, "project", evt, fatal=True,
+                                       cloud_headless=cloud_headless)
+        await task
+        await asyncio.sleep(0)
+        self.assertEqual(evt.is_set(), expected)
+
+    async def test_cloud_duplicate_lock_terminates_without_workspace_readiness(self):
+        await self.check_exit("skipped-lock", True, True)
+
+    async def test_cloud_cancelled_stream_terminates(self):
+        await self.check_exit("cancelled", True, True)
+
+    async def test_interactive_duplicate_lock_can_remain_open(self):
+        await self.check_exit("skipped-lock", False, False)
+
+    async def test_cloud_idle_timeout_still_terminates(self):
+        await self.check_exit("idle-timeout", True, True)
+
+
 if __name__ == '__main__':
     unittest.main()
