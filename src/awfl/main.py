@@ -157,7 +157,12 @@ def _attach_crash_on_consumer_exit(task: asyncio.Task, name: str, evt: asyncio.E
         try:
             exc = t.exception()
         except asyncio.CancelledError:
-            # If cancelled during shutdown, don't trigger the event
+            # A lease refresher can cancel the project task outside the SSE
+            # loop's cancellation handler (during reconnect/initialization).
+            # A headless cloud pod must exit in that case, not keep a session
+            # stream and credential refresh process alive forever.
+            if name == "project" and cloud_headless:
+                evt.set()
             return
         except Exception as e:
             # If we cannot access exception(), treat as unknown
