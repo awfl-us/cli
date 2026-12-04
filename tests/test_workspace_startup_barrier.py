@@ -87,6 +87,18 @@ class CloudConsumerExitTests(unittest.IsolatedAsyncioTestCase):
     async def test_interactive_duplicate_lock_can_remain_open(self):
         await self.check_exit("skipped-lock", False, False)
 
+    async def test_cloud_project_task_cancelled_during_reconnect(self):
+        from awfl.main import _attach_crash_on_consumer_exit
+        evt = asyncio.Event()
+        task = asyncio.create_task(asyncio.sleep(60))
+        _attach_crash_on_consumer_exit(task, "project", evt, fatal=True,
+                                       cloud_headless=True)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+        self.assertTrue(evt.is_set())
+
     async def test_cloud_idle_timeout_still_terminates(self):
         await self.check_exit("idle-timeout", True, True)
 
